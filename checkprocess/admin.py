@@ -50,6 +50,12 @@ class PasteApprovalAdmin(admin.ModelAdmin):
     list_filter = ('permanent', 'group')
 
 
+@admin.register(AppOfflineAlert)
+class AppOfflineAlertAdmin(admin.ModelAdmin):
+    list_display = ('group', 'status', 'last_seen_at', 'detected_at', 'back_online_at', 'spi_cycles_while_offline')
+    list_filter = ('status', 'group')
+
+
 @admin.register(KillEvent)
 class KillEventAdmin(admin.ModelAdmin):
     list_display = ('created_at', 'group_name', 'place_name', 'action', 'source', 'who')

@@ -116,7 +116,10 @@ class PlaceGroupToAppKill(models.Model):
     name = models.CharField(max_length=255, unique=True)
     last_check = models.DateTimeField()
     checking = models.BooleanField(default=True)
-    paste_check_mode = models.CharField(max_length=16, choices=PasteCheckMode.choices, default=PasteCheckMode.OFF)
+    # db_default: stary kod / surowy SQL tworzący grupę bez tych kolumn nie wywali się na NOT NULL
+    paste_check_mode = models.CharField(max_length=16, choices=PasteCheckMode.choices, default=PasteCheckMode.OFF,
+                                        db_default=PasteCheckMode.OFF)
+    monitor_app_online = models.BooleanField(default=False, db_default=False)  # alarm, gdy aplikacja milczy, a SPI produkuje
 
     class Meta:
         ordering = ["name"]
@@ -496,6 +499,8 @@ class KillEventAction(models.TextChoices):
     WARNING = 'warning', 'Ostrzeżenie'
     RETOOLING_REJECTED = 'retooling_rejected', 'Przezbrojenie odrzucone'
     CONFIG = 'config', 'Zmiana konfiguracji'
+    APP_OFFLINE = 'app_offline', 'Aplikacja offline'
+    APP_ONLINE = 'app_online', 'Aplikacja wróciła'
 
 
 class KillEventSource(models.TextChoices):
@@ -505,6 +510,7 @@ class KillEventSource(models.TextChoices):
     ADMIN = 'admin', 'Panel admina'
     PASTE = 'paste', 'Kontrola pasty'
     SMT_EMPTY_PLACE = 'smt_empty_place', 'SMT Counter - puste miejsce'
+    APP_MONITOR = 'app_monitor', 'Monitor aplikacji desktopowej'
 
 
 class KillEvent(models.Model):
@@ -529,3 +535,33 @@ class KillEvent(models.Model):
 
     def __str__(self):
         return f"{self.created_at:%Y-%m-%d %H:%M} {self.action} {self.group_name}"
+
+class AppOfflineAlertStatus(models.TextChoices):
+    OPEN = 'open', 'Aplikacja offline'
+    ONLINE = 'online', 'Aplikacja wróciła'
+    CANCELLED = 'cancelled', 'Anulowany (monitorowanie wyłączone)'
+
+
+class AppOfflineAlert(models.Model):
+    """
+    Aplikacja desktopowa maszyny nie odpytuje /kill-app/ dłużej niż X min, a SPI tej linii w tym czasie produkuje.
+    Zakłada i zamyka FixedCyclesSMTCounter (surowy SQL).
+    """
+    group = models.ForeignKey(PlaceGroupToAppKill, on_delete=models.CASCADE, related_name='app_offline_alerts')
+    last_seen_at = models.DateTimeField(null=True, blank=True)  # ostatni meldunek aplikacji (last_check) przy wykryciu
+    last_spi_cycle_at = models.DateTimeField(null=True, blank=True)  # ostatni cykl SPI widziany w czasie milczenia
+    spi_database = models.CharField(max_length=255, blank=True, default='')
+    spi_cycles_while_offline = models.IntegerField(default=0)
+    status = models.CharField(max_length=16, choices=AppOfflineAlertStatus.choices, default=AppOfflineAlertStatus.OPEN)
+    detected_at = models.DateTimeField(auto_now_add=True)
+    back_online_at = models.DateTimeField(null=True, blank=True)
+    mail_sent = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-detected_at']
+        constraints = [
+            models.UniqueConstraint(fields=['group'], condition=models.Q(status='open'), name='one_open_app_offline_per_group'),
+        ]
+
+    def __str__(self):
+        return f"{self.group.name} offline od {self.last_seen_at} [{self.status}]"

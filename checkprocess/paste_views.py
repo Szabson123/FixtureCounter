@@ -7,12 +7,16 @@ from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from global_app.models import MailEvent
 from global_app.utils import send_event_mail_threaded
 
-from .models import KillEvent, KillEventAction, KillEventSource, PasteApproval, PasteIncident, PasteIncidentStatus
-from .serializers import KillEventSerializer, PasteApprovalSerializer, PasteApproveSerializer, PasteIncidentSerializer
+from .models import (AppOfflineAlert, KillEvent, KillEventAction, KillEventSource, PasteApproval, PasteIncident,
+                     PasteIncidentStatus, PlaceGroupToAppKill)
+from .serializers import (AppOfflineAlertSerializer, AppOnlineMonitorSerializer, KillEventSerializer,
+                          PasteApprovalSerializer, PasteApproveSerializer, PasteIncidentSerializer)
+from .services.kill_log import record_event
 from .services.paste_check import approve_incident
 
 PERM_PERMANENT = "checkprocess.can_approve_paste_permanent"
@@ -162,3 +166,60 @@ class KillEventViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         )
         blocked = sorted((e for e in latest if e.action == KillEventAction.KILL), key=lambda e: e.created_at)
         return Response(KillEventSerializer(blocked, many=True).data)
+
+
+class AppOfflineAlertViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """
+    Alarmy "aplikacja desktopowa offline, a SPI produkuje" (zakłada/zamyka SMT Counter).
+    GET app-offline/?status=open&group=<id>&date_from=..&date_to=..&page=N
+    """
+    serializer_class = AppOfflineAlertSerializer
+    pagination_class = PastePagination
+    permission_classes = [AllowAny]
+    filter_backends = []
+
+    def get_queryset(self):
+        qs = AppOfflineAlert.objects.select_related("group").order_by("-detected_at", "-id")
+        p = self.request.query_params
+        for field in ("status", "group"):
+            if p.get(field):
+                qs = qs.filter(**{field: p[field]})
+        if p.get("date_from"):
+            qs = qs.filter(detected_at__date__gte=p["date_from"])
+        if p.get("date_to"):
+            qs = qs.filter(detected_at__date__lte=p["date_to"])
+        return qs
+
+
+class AppOnlineMonitorConfigView(APIView):
+    """
+    Włączanie monitorowania aplikacji desktopowej per grupa. Bez autoryzacji - pod skrypt konfiguracyjny.
+
+    GET   ?group=<nazwa>  -> jedna grupa, bez parametru -> wszystkie
+    PATCH {"group": "<nazwa>", "enabled": true|false}
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        qs = PlaceGroupToAppKill.objects.all().order_by("name")
+        if request.query_params.get("group"):
+            return Response(AppOnlineMonitorSerializer(get_object_or_404(qs, name=request.query_params["group"])).data)
+        return Response(AppOnlineMonitorSerializer(qs, many=True).data)
+
+    def patch(self, request):
+        group_name = request.data.get("group")
+        if not group_name:
+            return Response({"error": "Brakuje pola 'group'."}, status=status.HTTP_400_BAD_REQUEST)
+        group = get_object_or_404(PlaceGroupToAppKill, name=group_name)
+        previous = group.monitor_app_online
+        ser = AppOnlineMonitorSerializer(group, data={"monitor_app_online": request.data.get("enabled")}, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        if previous != group.monitor_app_online:
+            record_event(
+                action=KillEventAction.CONFIG, source=KillEventSource.APP_MONITOR, group=group,
+                who=f"API konfiguracyjne ({request.META.get('REMOTE_ADDR')})",
+                reason=f"monitorowanie aplikacji desktopowej {'WŁĄCZONE' if group.monitor_app_online else 'WYŁĄCZONE'}",
+            )
+        return Response(ser.data)

@@ -694,7 +694,10 @@ class AppKillStatusView(APIView):
             group = PlaceGroupToAppKill.objects.get(name=group_name)
         except PlaceGroupToAppKill.DoesNotExist:
             return Response({"error": f"Grupa '{group_name}' nie istnieje."}, status=status.HTTP_404_NOT_FOUND)
-        
+
+        # Meldunek aplikacji desktopowej - zawsze, także przy wyłączonym monitoringu (monitor offline w SMT Counterze)
+        PlaceGroupToAppKill.objects.filter(pk=group.pk).update(last_check=timezone.now())
+
         if group.checking == False:
             log_kill_decision(group, False, [], unblock_reason="monitoring grupy wyłączony")  # nigdy nie zabijamy
             return Response({
@@ -787,9 +790,6 @@ class AppKillStatusView(APIView):
         if paste_reason:
             reasons.append(paste_reason)
         log_kill_decision(group, effective_kill, reasons, incident_id=paste_incident['id'] if paste_kill else None)
-
-        group.last_check = timezone.now()
-        group.save(update_fields=["last_check"])
 
         return Response({
             "group": group_name,

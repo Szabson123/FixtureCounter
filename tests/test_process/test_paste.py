@@ -368,3 +368,38 @@ def test_movement_flag_saved_even_if_history_insert_fails(machine):
             set_kill_flag(flag, True, reason="test")
             AppToKill.objects.count()  # transakcja nadal używalna
     assert AppToKill.objects.get(line_name=place).killing_flag is True
+
+
+# ---------------------------------------------------------------- monitor aplikacji desktopowej
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("checking, with_places", [(True, True), (False, True), (True, False)])
+def test_kill_app_always_updates_last_check(api_client, machine, checking, with_places):
+    """Meldunek musi się zapisać zawsze, inaczej monitor offline dawałby fałszywe alarmy."""
+    group, process, _ = machine
+    old = timezone.now() - timedelta(hours=1)
+    PlaceGroupToAppKill.objects.filter(pk=group.pk).update(last_check=old, checking=checking)
+    if not with_places:
+        process.killing_app = False
+        process.save()
+    r = api_client.get("/api/process/kill-app/", {"group": group.name})
+    assert r.status_code == 200
+    group.refresh_from_db()
+    assert group.last_check > old
+
+
+@pytest.mark.django_db
+def test_app_online_monitor_config_and_alerts_api(api_client, machine):
+    from checkprocess.models import AppOfflineAlert, KillEvent
+    group, _, _ = machine
+    r = api_client.patch("/api/process/config/app-online-monitor/", {"group": group.name, "enabled": True}, format="json")
+    assert r.status_code == 200 and r.data["monitor_app_online"] is True
+    assert KillEvent.objects.filter(action="config", source="app_monitor").count() == 1
+    assert api_client.patch("/api/process/config/app-online-monitor/", {"group": "nie ma", "enabled": True},
+                            format="json").status_code == 404
+
+    AppOfflineAlert.objects.create(group=group, last_seen_at=timezone.now() - timedelta(minutes=20), spi_cycles_while_offline=4)
+    AppOfflineAlert.objects.create(group=group, status="online", back_online_at=timezone.now())
+    r = api_client.get("/api/process/app-offline/", {"status": "open"})
+    assert r.data["count"] == 1
+    assert r.data["results"][0]["group_name"] == "SMT 99" and r.data["results"][0]["spi_cycles_while_offline"] == 4

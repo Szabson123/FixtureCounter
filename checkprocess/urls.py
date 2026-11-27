@@ -6,7 +6,8 @@ from .views import (ProductViewSet, ProductProcessViewSet, ProductObjectViewSet,
                     RetoolingView, StencilStartNewProd, LogFromMistakeData, ProductProcessList, PlaceInGroupAdmin, UnifiedLogsViewSet, ProductObjectAdminViewSet,
                     ProductObjectAdminViewSetProcessHelper, ProductObjectAdminViewSetPlaceHelper, GroupUpdateStatus, SilliconAddingBosch, SilliconCheckBosch, PasteCheckModeView)
 
-from .paste_views import PasteIncidentViewSet, PasteApprovalViewSet, KillEventViewSet
+from .paste_views import (PasteIncidentViewSet, PasteApprovalViewSet, KillEventViewSet, AppOfflineAlertViewSet,
+                          AppOnlineMonitorConfigView)
 
 from rest_framework.routers import DefaultRouter
 
@@ -25,6 +26,7 @@ router.register(r'bad-logs', LogFromMistakeData, basename='bad_logs')
 router.register(r'paste/incidents', PasteIncidentViewSet, basename='paste-incidents')
 router.register(r'paste/approvals', PasteApprovalViewSet, basename='paste-approvals')
 router.register(r'kill-events', KillEventViewSet, basename='kill-events')
+router.register(r'app-offline', AppOfflineAlertViewSet, basename='app-offline')
 
 urlpatterns = [
     path('product-object/move/<uuid:process_uuid>/', ProductMoveView.as_view(), name='product-move'),
@@ -57,6 +59,7 @@ urlpatterns = [
     path('place/helper/<int:product_id>/', ProductObjectAdminViewSetPlaceHelper.as_view(), name='helper-process'),
     path('admin/change-checking/<int:pk>/', GroupUpdateStatus.as_view(), name='change-checking'),
     path('config/paste-check-mode/', PasteCheckModeView.as_view(), name='paste-check-mode'),
+    path('config/app-online-monitor/', AppOnlineMonitorConfigView.as_view(), name='app-online-monitor'),
     path('bosch/check-expire/', SilliconCheckBosch.as_view(), name='bosch-check-expire'),
     path('bosch/add-new-sillicon/', SilliconAddingBosch.as_view(), name='bosch-add-new-sillicon'),
 ]

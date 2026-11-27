@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from .models import (Product, ProductProcess, ProductObject, ProductObjectProcess, ProductObjectProcessLog, Place, Edge, LogFromMistake, AppToKill,
                      ProductProcessDefault, ProductProcessFields, ProductProcessStart, ProductProcessCondition, ProductProcessEnding, ConditionLog, PlaceGroupToAppKill,
-                     PasteIncident, PasteApproval, KillEvent)
+                     PasteIncident, PasteApproval, KillEvent, AppOfflineAlert)
 
 from datetime import timedelta
 from django.utils import timezone
@@ -216,6 +216,24 @@ class KillEventSerializer(serializers.ModelSerializer):
         model = KillEvent
         fields = ['id', 'group', 'group_name', 'place', 'place_name', 'action', 'action_display',
                   'source', 'source_display', 'reason', 'who', 'incident', 'created_at']
+
+
+class AppOfflineAlertSerializer(serializers.ModelSerializer):
+    group_name = serializers.CharField(source='group.name', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    group_last_check = serializers.DateTimeField(source='group.last_check', read_only=True)
+
+    class Meta:
+        model = AppOfflineAlert
+        fields = ['id', 'group', 'group_name', 'last_seen_at', 'group_last_check', 'last_spi_cycle_at', 'spi_database',
+                  'spi_cycles_while_offline', 'status', 'status_display', 'detected_at', 'back_online_at']
+
+
+class AppOnlineMonitorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PlaceGroupToAppKill
+        fields = ['id', 'name', 'monitor_app_online', 'last_check']
+        read_only_fields = ['id', 'name', 'last_check']
 
 
 class PasteApproveSerializer(serializers.Serializer):

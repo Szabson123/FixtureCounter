@@ -20,6 +20,7 @@ class MailEvent(models.TextChoices):
     PASTE_WARNING = 'paste_warning', 'Pasta - ostrzeżenie (brak przezbrojenia)'
     PASTE_DANGER = 'paste_danger', 'Pasta - zagrożenie (program wyłączony)'
     PASTE_APPROVAL = 'paste_approval', 'Pasta - nadano zgodę'
+    APP_OFFLINE = 'app_offline', 'Aplikacja desktopowa offline przy produkcji'
 
 
 class MailingSubscription(models.Model):
