@@ -6,6 +6,7 @@ from django.utils.timezone import now
 from datetime import timedelta
 from django.utils import timezone
 from .custom_validators import ValidationErrorWithCode
+from .services.kill_log import set_kill_flag
 
 
 class ProcessMovementValidator:
@@ -279,8 +280,12 @@ class ProcessMovementValidator:
                 message='AppKill nie istnieje',
                 code='app_kill_no_exist'
             )
-        kill_flag.killing_flag = True
-        kill_flag.save()
+        set_kill_flag(
+            kill_flag, True,
+            reason=f"rozpoczęto ruch '{self.movement_type}' (SN {self.full_sn}) na procesie z killing_app "
+                   f"- blokada do czasu poprawnego zakończenia ruchu",
+            who=self.who,
+        )
     
     def validate_is_trash_process(self):
         if not hasattr(self.process, 'endings'):

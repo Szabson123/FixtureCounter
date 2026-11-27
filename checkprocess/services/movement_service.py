@@ -1,4 +1,5 @@
 from checkprocess.validation import ValidationErrorWithCode
+from checkprocess.services.kill_log import set_kill_flag
 from checkprocess.models import ProductObjectProcessLog, AppToKill, ConditionLog, MessageToApp, ProductObject
 from django.core.exceptions import ObjectDoesNotExist
 from datetime import datetime, timedelta
@@ -182,8 +183,11 @@ class ReceiveHandler(BaseMovementHandler):
             )
 
         if kill_flag:
-            kill_flag.killing_flag = False
-            kill_flag.save()
+            set_kill_flag(
+                kill_flag, False,
+                reason=f"poprawny ruch '{self.movement_type}' (SN {self.product_object.full_sn})",
+                who=self.who,
+            )
 
 
 class CheckHandler(BaseMovementHandler):

@@ -38,6 +38,25 @@ class DataBasesSpiMapNewAdmin(admin.ModelAdmin):
     list_display = ('data_base_name', 'ip', 'line_name', 'active')
     filter_horizontal = ('places_to_kill',)
 
+@admin.register(PasteIncident)
+class PasteIncidentAdmin(admin.ModelAdmin):
+    list_display = ('group', 'spi_pcb_name', 'retooled_pcb_name', 'incident_type', 'level', 'status', 'detected_at', 'resolved_by')
+    list_filter = ('status', 'level', 'incident_type', 'group')
+
+
+@admin.register(PasteApproval)
+class PasteApprovalAdmin(admin.ModelAdmin):
+    list_display = ('spi_code', 'retooled_code', 'group', 'permanent', 'valid_until', 'approved_by', 'revoked_at')
+    list_filter = ('permanent', 'group')
+
+
+@admin.register(KillEvent)
+class KillEventAdmin(admin.ModelAdmin):
+    list_display = ('created_at', 'group_name', 'place_name', 'action', 'source', 'who')
+    list_filter = ('action', 'source', 'group_name')
+    search_fields = ('reason', 'who')
+
+
 @admin.register(DataBasesSpiAsmMapNew)
 class DataBasesSpiAsmMapNewAdmin(admin.ModelAdmin):
     list_display = ('data_base_name', 'ip', 'line_name', 'active')

@@ -1,3 +1,5 @@
+import logging
+
 from django.shortcuts import get_object_or_404
 from django.db import transaction, IntegrityError, models
 from django_filters.rest_framework import DjangoFilterBackend
@@ -26,10 +28,14 @@ from .serializers import(ProductSerializer, ProductProcessSerializer, ProductObj
                         ProductObjectProcessLogSerializer, PlaceSerializer, EdgeSerializer, BulkProductObjectCreateSerializer, BulkProductObjectCreateToMotherSerializer,
                         PlaceGroupToAppKillSerializer, RetoolingSerializer, StencilStartProdSerializer, LogFromMistakeSerializer, ProductProcessSimpleSerializer,
                         AppToKillSerializer, PlaceSerializerAdmin, UnifyLogsSerializer, ProductObjectAdminSerializer, ProductObjectAdminSerializerProcessHelper,
-                        PlaceGroupToAppKillUpdateSerializer, ProductObjectAdminSerializerPlaceHelper, BoschSilliconCheck, BoschSilliconAdd)
+                        PlaceGroupToAppKillUpdateSerializer, ProductObjectAdminSerializerPlaceHelper, BoschSilliconCheck, BoschSilliconAdd,
+                        PasteCheckModeSerializer)
 
 from checkprocess.services.movement_service import MovementHandler, detach_from_mother
 from checkprocess.services.edge_service import EdgeSameInSameOut
+from checkprocess.services.paste_check import close_incident_on_retooling, incident_payload_for_app
+from checkprocess.services.kill_log import set_kill_flag, log_kill_decision, record_event
+from .models import KillEventAction, KillEventSource
 
 from datetime import timedelta, date, datetime
 from rest_framework.pagination import PageNumberPagination
@@ -496,7 +502,7 @@ class ContinueProduction(APIView):
             
             last_production = (
                 LastProductOnPlace.objects
-                .filter(product_process=process, place=place)
+                .filter(product_process=process, place=place, p_type__isnull=False)  # wpisy sita (start stencil) nie mają pasty
                 .order_by('-date')
                 .first()
             )
@@ -655,7 +661,8 @@ class ProductStartNewProduction(APIView):
                 handler.execute()
                 
                 LastProductOnPlace.objects.create(product_process=process, place=place, p_type=product_object.sub_product, name_of_productig_product=printer_name)
-            
+                close_incident_on_retooling(place.group, printer_name, who)
+
                 return Response(
                     {"detail": "Ruch został wykonany pomyślnie."},
                     status=status.HTTP_200_OK
@@ -689,6 +696,7 @@ class AppKillStatusView(APIView):
             return Response({"error": f"Grupa '{group_name}' nie istnieje."}, status=status.HTTP_404_NOT_FOUND)
         
         if group.checking == False:
+            log_kill_decision(group, False, [], unblock_reason="monitoring grupy wyłączony")  # nigdy nie zabijamy
             return Response({
                 "group": group_name,
                 "expired": False,
@@ -696,6 +704,14 @@ class AppKillStatusView(APIView):
                 "kill": False,
                 "per_place": {}
             }, status=200)
+
+        # Kontrola przezbrojenia pasty (tylko tryb enforce; stare .exe ignoruje pole 'incident')
+        try:
+            paste_incident, paste_kill = incident_payload_for_app(group)
+        except Exception:
+            # błąd kontroli pasty nie może zablokować dotychczasowej logiki kill
+            logging.getLogger("killlog").exception("Błąd kontroli pasty dla grupy %s - pomijam", group_name)
+            paste_incident, paste_kill = None, False
 
         places_qs = (
             Place.objects
@@ -705,13 +721,22 @@ class AppKillStatusView(APIView):
 
         place_ids = list(places_qs.values_list("id", flat=True))
 
+        paste_reason = (
+            f"ZAGROŻENIE pasty (incydent #{paste_incident['id']}): kod na SPI {paste_incident['spi_pcb_name']}, "
+            f"przezbrojono na {paste_incident['retooled_pcb_name'] or 'brak'}"
+            if paste_kill else None
+        )
+
         if not place_ids:
+            log_kill_decision(group, paste_kill, [paste_reason] if paste_reason else [],
+                              incident_id=paste_incident['id'] if paste_kill else None)
             return Response({
                 "group": group_name,
                 "expired": False,
                 "places_with_expired": [],
-                "kill": False,
-                "per_place": {}
+                "kill": paste_kill,
+                "per_place": {},
+                "incident": paste_incident,
             }, status=200)
         
         current_time = timezone.now()
@@ -750,10 +775,21 @@ class AppKillStatusView(APIView):
             .values_list("line_name_id", "killing_flag")
         )
         manual_kill_any = any(per_place_flags.values()) if per_place_flags else False
-        effective_kill = manual_kill_any or expired_any
-        
+        effective_kill = manual_kill_any or expired_any or paste_kill
+
+        reasons = []
+        if manual_kill_any:
+            place_names = dict(places_qs.values_list("id", "name"))
+            flagged = [place_names.get(pid, str(pid)) for pid, flag in per_place_flags.items() if flag]
+            reasons.append(f"flaga kill (AppToKill) na miejscu: {', '.join(flagged)}")
+        if expired_any:
+            reasons.append(f"przeterminowany produkt / przekroczony czas pracy na: {', '.join(places_with_expired)}")
+        if paste_reason:
+            reasons.append(paste_reason)
+        log_kill_decision(group, effective_kill, reasons, incident_id=paste_incident['id'] if paste_kill else None)
+
         group.last_check = timezone.now()
-        group.save()
+        group.save(update_fields=["last_check"])
 
         return Response({
             "group": group_name,
@@ -761,7 +797,8 @@ class AppKillStatusView(APIView):
             "places_with_expired": places_with_expired,
             "kill": effective_kill,
             "per_place": per_place_flags,
-            "message": message_to_send
+            "message": message_to_send,
+            "incident": paste_incident,
         }, status=200)
         
 
@@ -1003,6 +1040,59 @@ class GroupUpdateStatus(UpdateAPIView):
     serializer_class = PlaceGroupToAppKillUpdateSerializer
     permission_classes = [HasPermCanUpdateAdminPage]
 
+    def perform_update(self, serializer):
+        group = serializer.save()
+        logging.getLogger("killlog").warning(
+            "MONITORING grupy %s %s ręcznie z panelu admina | kto: %s%s",
+            group.name, "WŁĄCZONY" if group.checking else "WYŁĄCZONY", self.request.user.username,
+            "" if group.checking else " (grupa nie będzie zabijana niezależnie od flag)",
+        )
+        record_event(
+            action=KillEventAction.CONFIG, source=KillEventSource.ADMIN, group=group, who=self.request.user.username,
+            reason=f"monitoring {'WŁĄCZONY' if group.checking else 'WYŁĄCZONY (grupa nie będzie zabijana niezależnie od flag)'}",
+        )
+
+
+class PasteCheckModeView(APIView):
+    """
+    Tryb sprawdzania przezbrojenia pasty per grupa (maszyna). Bez autoryzacji - pod skrypt konfiguracyjny.
+
+    GET   ?group=<nazwa>  -> jedna grupa, bez parametru -> wszystkie
+    PATCH {"group": "<nazwa>", "mode": "off|observe|enforce"}
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        qs = PlaceGroupToAppKill.objects.all().order_by("name")
+        group_name = request.query_params.get("group")
+        if group_name:
+            group = get_object_or_404(qs, name=group_name)
+            return Response(PasteCheckModeSerializer(group).data)
+        return Response(PasteCheckModeSerializer(qs, many=True).data)
+
+    def patch(self, request):
+        group_name = request.data.get("group")
+        if not group_name:
+            return Response({"error": "Brakuje pola 'group'."}, status=status.HTTP_400_BAD_REQUEST)
+
+        group = get_object_or_404(PlaceGroupToAppKill, name=group_name)
+        previous = group.paste_check_mode
+        ser = PasteCheckModeSerializer(group, data={"paste_check_mode": request.data.get("mode")}, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        logging.getLogger("killlog").warning(
+            "TRYB kontroli pasty grupy %s: %s -> %s (API konfiguracyjne, IP %s)",
+            group.name, previous, group.paste_check_mode, request.META.get("REMOTE_ADDR"),
+        )
+        if previous != group.paste_check_mode:
+            record_event(
+                action=KillEventAction.CONFIG, source=KillEventSource.PASTE, group=group,
+                who=f"API konfiguracyjne ({request.META.get('REMOTE_ADDR')})",
+                reason=f"tryb kontroli pasty: {previous} -> {group.paste_check_mode}",
+            )
+        return Response(ser.data, status=status.HTTP_200_OK)
+
 
 class SubProductsCounter(ListAPIView):
     def get(self, request, *args, **kwargs):
@@ -1038,6 +1128,27 @@ class RetoolingView(GenericAPIView):
     serializer_class = RetoolingSerializer
 
     def post(self, request, *args, **kwargs):
+        try:
+            return self._retool(request, *args, **kwargs)
+        except Exception as e:
+            # Flaga kill ustawiona na starcie przezbrojenia zostaje - logujemy dlaczego maszyna dalej stoi
+            detail = getattr(e, "message", None) or getattr(e, "detail", None) or str(e)
+            logging.getLogger("killlog").warning(
+                "PRZEZBROJENIE ODRZUCONE na miejscu '%s' (karta %s) | kto: %s | blokada zostaje bo: %s",
+                request.data.get("place_name"), request.data.get("production_card"), request.data.get("who"), detail,
+            )
+            try:
+                place = Place.objects.filter(name=request.data.get("place_name"), process_id=self.kwargs.get("process_uuid")).first()
+            except Exception:
+                place = None
+            record_event(
+                action=KillEventAction.RETOOLING_REJECTED, source=KillEventSource.RETOOLING, place=place,
+                who=request.data.get("who"),
+                reason=f"karta {request.data.get('production_card')}: {detail} (blokada zostaje)",
+            )
+            raise
+
+    def _retool(self, request, *args, **kwargs):
         process_uuid = self.kwargs.get('process_uuid')
 
         ser = self.serializer_class(data=request.data)
@@ -1063,8 +1174,12 @@ class RetoolingView(GenericAPIView):
                 code="app_kill_no_exist"
             )
 
-        kill_flag.killing_flag = True
-        kill_flag.save()
+        set_kill_flag(
+            kill_flag, True,
+            reason=f"rozpoczęto przezbrojenie (karta {production_card}) - blokada do czasu poprawnego przezbrojenia",
+            who=who,
+            source=KillEventSource.RETOOLING,
+        )
 
         if movement_type != "retooling":
             raise ValidationError({"error": "Nieprawidłowy typ ruchu (oczekiwano 'retooling')."})
@@ -1093,7 +1208,7 @@ class RetoolingView(GenericAPIView):
         
         last_production = (
             LastProductOnPlace.objects
-            .filter(product_process=process, place=place)
+            .filter(product_process=process, place=place, p_type__isnull=False)  # wpisy sita (start stencil) nie mają pasty
             .order_by('-date')
             .first()
         )
@@ -1108,8 +1223,12 @@ class RetoolingView(GenericAPIView):
             raise ValidationError({"error": "Nie możesz użyć tej pasty do tego produktu – ostatnia używana była inna."})
 
         if kill_flag.killing_flag:
-            kill_flag.killing_flag = False
-            kill_flag.save()
+            set_kill_flag(
+                kill_flag, False,
+                reason=f"przezbrojenie OK na {printer_name} (pasta {product_object.sub_product.name}, karta {production_card})",
+                who=who,
+                source=KillEventSource.RETOOLING,
+            )
         
         ProductObjectProcessLog.objects.create(
             product_object=product_object,
@@ -1117,8 +1236,18 @@ class RetoolingView(GenericAPIView):
             entry_time=timezone.now(),
             who_entry=who,
             place=place,
+            name_of_productig_product=printer_name,
             movement_type=movement_type
         )
+
+        # Zapamiętujemy kod, na który przezbrojono - z tym SMT Counter porównuje pcb_name z SPI
+        LastProductOnPlace.objects.create(
+            product_process=process,
+            place=place,
+            p_type=product_object.sub_product,
+            name_of_productig_product=printer_name,
+        )
+        close_incident_on_retooling(place.group, printer_name, who)
 
         return Response({"success": "Objekt przezbrojony"}, status=status.HTTP_200_OK)
         

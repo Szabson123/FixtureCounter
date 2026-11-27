@@ -217,6 +217,33 @@ EMAIL_HOST_PASSWORD = ""
 EMAIL_USE_TLS = False
 EMAIL_USE_SSL = False
 DEFAULT_FROM_EMAIL = "Registrations@bitron.pl"
+# Log decyzji o zabijaniu aplikacji na liniach -> logs/kill.log
+LOG_DIR = os.path.join(BASE_DIR, "logs")
+os.makedirs(LOG_DIR, exist_ok=True)
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "kill": {"format": "%(asctime)s [%(levelname)s] %(message)s", "datefmt": "%Y-%m-%d %H:%M:%S"},
+    },
+    "handlers": {
+        "kill_file": {
+            "class": "logging.handlers.RotatingFileHandler",
+            "filename": os.path.join(LOG_DIR, "kill.log"),
+            "maxBytes": 10 * 1024 * 1024,
+            "backupCount": 10,
+            "encoding": "utf-8",
+            "formatter": "kill",
+        },
+        "kill_console": {"class": "logging.StreamHandler", "formatter": "kill"},
+    },
+    "loggers": {
+        "killlog": {"handlers": ["kill_file", "kill_console"], "level": "INFO", "propagate": False},
+    },
+}
+
+# Powiadomienia SolderMon (kontrola pasty) - docelowy adres ustaw w .env
+SOLDERMON_FROM_EMAIL = os.getenv("SOLDERMON_FROM_EMAIL", DEFAULT_FROM_EMAIL)
 
 
 if ENV == "local":

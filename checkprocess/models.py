@@ -106,10 +106,17 @@ class ProductProcessEnding(models.Model):
     product_process = models.OneToOneField(ProductProcess, on_delete=models.CASCADE, related_name='endings')
 
 
+class PasteCheckMode(models.TextChoices):
+    OFF = 'off', 'Wyłączone'
+    OBSERVE = 'observe', 'Obserwacja (incydent + mail, bez kill)'
+    ENFORCE = 'enforce', 'Egzekwowanie (okno 5 min + kill, nowe .exe)'
+
+
 class PlaceGroupToAppKill(models.Model):
     name = models.CharField(max_length=255, unique=True)
     last_check = models.DateTimeField()
     checking = models.BooleanField(default=True)
+    paste_check_mode = models.CharField(max_length=16, choices=PasteCheckMode.choices, default=PasteCheckMode.OFF)
 
     class Meta:
         ordering = ["name"]
@@ -380,3 +387,145 @@ class LogFromMistake(models.Model):
 
     def __str__(self):
         return f"Error {self.error_code} for {self.product_sn}"
+
+
+# ////////////////////////////// Kontrola przezbrojenia pasty //////////////////////////////
+# Incydenty zakłada i eskaluje FixedCyclesSMTCounter (surowy SQL na tych tabelach),
+# zamyka przezbrojenie / start produkcji albo zgoda. Kod = pcb_name z SPI po normalizacji
+# (services/paste_check.py::normalize_pcb_code) - ta sama logika jest w SMT Counterze.
+
+class PasteIncidentType(models.TextChoices):
+    NO_RETOOLING = 'no_retooling', 'Brak przezbrojenia na nowy kod'
+    UNKNOWN_CODE = 'unknown_code', 'Nierozpoznany kod z SPI'
+    NO_PASTE_HISTORY = 'no_paste_history', 'Brak historii pasty na maszynie'
+
+
+class PasteIncidentLevel(models.TextChoices):
+    WARNING = 'warning', 'Ostrzeżenie'
+    DANGER = 'danger', 'Zagrożenie'
+
+
+class PasteIncidentStatus(models.TextChoices):
+    OPEN = 'open', 'Otwarty'
+    RESOLVED = 'resolved', 'Rozwiązany przezbrojeniem'
+    APPROVED = 'approved', 'Zaakceptowany zgodą'
+    CANCELLED = 'cancelled', 'Anulowany (kontrola wyłączona)'
+
+
+class PasteApproval(models.Model):
+    group = models.ForeignKey(PlaceGroupToAppKill, on_delete=models.CASCADE, null=True, blank=True, related_name='paste_approvals') # None = wszystkie maszyny
+    spi_code = models.CharField(max_length=255) # kod znormalizowany, a dla nierozpoznanych surowy pcb_name
+    retooled_code = models.CharField(max_length=255, null=True, blank=True) # None = przy dowolnym przezbrojeniu
+    permanent = models.BooleanField(default=False)
+    valid_until = models.DateTimeField(null=True, blank=True)
+    approved_by = models.CharField(max_length=255)
+    comment = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.CharField(max_length=255, null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['spi_code'])]
+        permissions = [
+            ("can_approve_paste_permanent", "Może dawać stałe zgody na niezgodność pasty"),
+        ]
+
+    @property
+    def is_active(self):
+        from django.utils import timezone
+        if self.revoked_at:
+            return False
+        return self.permanent or (self.valid_until is not None and self.valid_until > timezone.now())
+
+    def __str__(self):
+        scope = self.group.name if self.group else 'wszystkie'
+        return f"Zgoda {self.spi_code} ({scope}) {'stała' if self.permanent else self.valid_until}"
+
+
+class PasteIncident(models.Model):
+    group = models.ForeignKey(PlaceGroupToAppKill, on_delete=models.CASCADE, related_name='paste_incidents')
+    spi_database = models.CharField(max_length=255)
+    spi_pcb_name = models.CharField(max_length=255) # ostatni surowy pcb_name z SPI
+    spi_code = models.CharField(max_length=255, null=True, blank=True) # None gdy nierozpoznany
+    retooled_pcb_name = models.CharField(max_length=255, null=True, blank=True)
+    retooled_code = models.CharField(max_length=255, null=True, blank=True)
+
+    incident_type = models.CharField(max_length=32, choices=PasteIncidentType.choices)
+    level = models.CharField(max_length=16, choices=PasteIncidentLevel.choices, default=PasteIncidentLevel.WARNING)
+    status = models.CharField(max_length=16, choices=PasteIncidentStatus.choices, default=PasteIncidentStatus.OPEN)
+    mode_at_detection = models.CharField(max_length=16, choices=PasteCheckMode.choices)
+
+    detected_at = models.DateTimeField(auto_now_add=True)
+    deadline = models.DateTimeField()
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+    escalated_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by = models.CharField(max_length=255, null=True, blank=True)
+    approval = models.ForeignKey(PasteApproval, on_delete=models.SET_NULL, null=True, blank=True, related_name='incidents')
+
+    warning_mail_sent = models.BooleanField(default=False)
+    danger_mail_sent = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-detected_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['group'],
+                condition=models.Q(status='open'),
+                name='one_open_paste_incident_per_group',
+            )
+        ]
+        indexes = [
+            models.Index(fields=['status', 'level']),
+            models.Index(fields=['-detected_at']),
+        ]
+
+    @property
+    def code_key(self):
+        """Klucz do dopasowania zgody: kod znormalizowany albo surowy pcb_name."""
+        return self.spi_code or self.spi_pcb_name
+
+    def __str__(self):
+        return f"{self.group.name} {self.spi_pcb_name} [{self.level}/{self.status}]"
+
+
+class KillEventAction(models.TextChoices):
+    KILL = 'kill', 'Zabicie'
+    UNBLOCK = 'unblock', 'Odblokowanie'
+    WARNING = 'warning', 'Ostrzeżenie'
+    RETOOLING_REJECTED = 'retooling_rejected', 'Przezbrojenie odrzucone'
+    CONFIG = 'config', 'Zmiana konfiguracji'
+
+
+class KillEventSource(models.TextChoices):
+    KILL_APP = 'kill_app', 'Decyzja /kill-app/'
+    MOVEMENT = 'movement', 'Ruch (receive/check)'
+    RETOOLING = 'retooling', 'Przezbrojenie'
+    ADMIN = 'admin', 'Panel admina'
+    PASTE = 'paste', 'Kontrola pasty'
+    SMT_EMPTY_PLACE = 'smt_empty_place', 'SMT Counter - puste miejsce'
+
+
+class KillEvent(models.Model):
+    """Historia blokad maszyn (to samo co logs/kill.log, bez powtórek). Zapisuje też SMT Counter (surowy SQL)."""
+    group = models.ForeignKey(PlaceGroupToAppKill, on_delete=models.SET_NULL, null=True, blank=True, related_name='kill_events')
+    group_name = models.CharField(max_length=255, blank=True, default='')
+    place = models.ForeignKey(Place, on_delete=models.SET_NULL, null=True, blank=True, related_name='kill_events')
+    place_name = models.CharField(max_length=255, blank=True, default='')
+    action = models.CharField(max_length=32, choices=KillEventAction.choices)
+    source = models.CharField(max_length=32, choices=KillEventSource.choices)
+    reason = models.TextField(blank=True, default='')
+    who = models.CharField(max_length=255, null=True, blank=True)
+    incident = models.ForeignKey(PasteIncident, on_delete=models.SET_NULL, null=True, blank=True, related_name='kill_events')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['group_name', 'source', '-created_at']),
+            models.Index(fields=['-created_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} {self.action} {self.group_name}"

@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from .models import (Product, ProductProcess, ProductObject, ProductObjectProcess, ProductObjectProcessLog, Place, Edge, LogFromMistake, AppToKill,
-                     ProductProcessDefault, ProductProcessFields, ProductProcessStart, ProductProcessCondition, ProductProcessEnding, ConditionLog, PlaceGroupToAppKill)
+                     ProductProcessDefault, ProductProcessFields, ProductProcessStart, ProductProcessCondition, ProductProcessEnding, ConditionLog, PlaceGroupToAppKill,
+                     PasteIncident, PasteApproval, KillEvent)
 
 from datetime import timedelta
 from django.utils import timezone
@@ -179,6 +180,58 @@ class PlaceGroupToAppKillUpdateSerializer(serializers.ModelSerializer):
         fields = ['checking']
 
 
+class PasteIncidentSerializer(serializers.ModelSerializer):
+    group_name = serializers.CharField(source='group.name', read_only=True)
+    incident_type_display = serializers.CharField(source='get_incident_type_display', read_only=True)
+    level_display = serializers.CharField(source='get_level_display', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+
+    class Meta:
+        model = PasteIncident
+        fields = [
+            'id', 'group', 'group_name', 'spi_database', 'spi_pcb_name', 'spi_code',
+            'retooled_pcb_name', 'retooled_code', 'incident_type', 'incident_type_display',
+            'level', 'level_display', 'status', 'status_display', 'mode_at_detection',
+            'detected_at', 'deadline', 'last_seen_at', 'escalated_at', 'resolved_at', 'resolved_by', 'approval',
+        ]
+
+
+class PasteApprovalSerializer(serializers.ModelSerializer):
+    group_name = serializers.CharField(source='group.name', read_only=True, default=None)
+    is_active = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = PasteApproval
+        fields = [
+            'id', 'group', 'group_name', 'spi_code', 'retooled_code', 'permanent', 'valid_until',
+            'approved_by', 'comment', 'created_at', 'revoked_at', 'revoked_by', 'is_active',
+        ]
+
+
+class KillEventSerializer(serializers.ModelSerializer):
+    action_display = serializers.CharField(source='get_action_display', read_only=True)
+    source_display = serializers.CharField(source='get_source_display', read_only=True)
+
+    class Meta:
+        model = KillEvent
+        fields = ['id', 'group', 'group_name', 'place', 'place_name', 'action', 'action_display',
+                  'source', 'source_display', 'reason', 'who', 'incident', 'created_at']
+
+
+class PasteApproveSerializer(serializers.Serializer):
+    permanent = serializers.BooleanField(default=False)
+    minutes = serializers.IntegerField(required=False, min_value=1, max_value=60 * 24 * 30, default=60)
+    all_groups = serializers.BooleanField(default=False)
+    comment = serializers.CharField(max_length=1000)
+
+
+class PasteCheckModeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PlaceGroupToAppKill
+        fields = ['id', 'name', 'paste_check_mode']
+        read_only_fields = ['id', 'name']
+
+
 class RetoolingSerializer(serializers.Serializer):
     place_name = serializers.CharField(required=True)
     who = serializers.CharField(required=True)
@@ -243,7 +296,18 @@ class PlaceSerializerAdmin(serializers.ModelSerializer):
                     partial=True
                 )
                 serializer.is_valid(raise_exception=True)
-                serializer.save()
+                if "killing_flag" in serializer.validated_data:
+                    from .services.kill_log import set_kill_flag
+                    from .models import KillEventSource
+                    request = self.context.get("request")
+                    set_kill_flag(
+                        apptokill_instance, serializer.validated_data["killing_flag"],
+                        reason="ręcznie z panelu admina (miejsca w grupie)",
+                        source=KillEventSource.ADMIN,
+                        who=getattr(getattr(request, "user", None), "username", None),
+                    )
+                else:
+                    serializer.save()
 
         return instance
     
