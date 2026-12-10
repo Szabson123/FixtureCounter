@@ -18,3 +18,14 @@ class SnToBoardAdmin(admin.ModelAdmin):
 @admin.register(PalletFullInfo)
 class PalletFullInfoAdmin(admin.ModelAdmin):
     list_display = ('pallet_number', 'db_board_id', 'full_used', 'created_at')
+
+@admin.register(BoxSize)
+class BoxSizeAdmin(admin.ModelAdmin):
+    """Jeden wiersz z wartością - można go tylko edytować, nie dodawać drugiego ani usuwać."""
+    list_display = ('pieces_per_box', 'updated_at')
+
+    def has_add_permission(self, request):
+        return not BoxSize.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False

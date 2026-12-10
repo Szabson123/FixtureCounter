@@ -50,6 +50,23 @@ class SnToBoard(models.Model):
             )
         ]
 
+class BoxSize(models.Model):
+    """Globalna liczba sztuk w kartonie Aidon (jeden wiersz, edytowany w adminie).
+
+    MesBetter czyta ją z tabeli aidon_boxsize i wysyła na ekran pakowania,
+    gdzie dzieli batchSize z QAV na kartony.
+    """
+    pieces_per_box = models.PositiveIntegerField(default=215, verbose_name="Sztuk w kartonie")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="Zmieniono")
+
+    class Meta:
+        verbose_name = "Rozmiar kartonu"
+        verbose_name_plural = "Rozmiar kartonu"
+
+    def __str__(self):
+        return f"{self.pieces_per_box} szt. / karton"
+
+
 # Palletka numer
 # SN NUMER 1, 2, 3...
 # DATA 
