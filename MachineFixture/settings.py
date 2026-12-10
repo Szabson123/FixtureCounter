@@ -217,28 +217,43 @@ EMAIL_HOST_PASSWORD = ""
 EMAIL_USE_TLS = False
 EMAIL_USE_SSL = False
 DEFAULT_FROM_EMAIL = "Registrations@bitron.pl"
-# Log decyzji o zabijaniu aplikacji na liniach -> logs/kill.log
-LOG_DIR = os.path.join(BASE_DIR, "logs")
-os.makedirs(LOG_DIR, exist_ok=True)
+# Log decyzji o zabijaniu aplikacji na liniach -> logs/kill.log (folder można zmienić przez LOG_DIR w .env)
+LOG_DIR = os.getenv("LOG_DIR") or os.path.join(BASE_DIR, "logs")
+
+
+def _log_dir_writable(path):
+    """Brak prawa zapisu (np. usługa Windows na innym koncie) nie może zablokować startu Django."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".write_test")
+        with open(probe, "a"):
+            pass
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+KILL_LOG_TO_FILE = _log_dir_writable(LOG_DIR)
+_kill_handlers = {"kill_console": {"class": "logging.StreamHandler", "formatter": "kill"}}
+if KILL_LOG_TO_FILE:
+    _kill_handlers["kill_file"] = {
+        "class": "logging.handlers.RotatingFileHandler",
+        "filename": os.path.join(LOG_DIR, "kill.log"),
+        "maxBytes": 10 * 1024 * 1024,
+        "backupCount": 10,
+        "encoding": "utf-8",
+        "formatter": "kill",
+    }
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "formatters": {
         "kill": {"format": "%(asctime)s [%(levelname)s] %(message)s", "datefmt": "%Y-%m-%d %H:%M:%S"},
     },
-    "handlers": {
-        "kill_file": {
-            "class": "logging.handlers.RotatingFileHandler",
-            "filename": os.path.join(LOG_DIR, "kill.log"),
-            "maxBytes": 10 * 1024 * 1024,
-            "backupCount": 10,
-            "encoding": "utf-8",
-            "formatter": "kill",
-        },
-        "kill_console": {"class": "logging.StreamHandler", "formatter": "kill"},
-    },
+    "handlers": _kill_handlers,
     "loggers": {
-        "killlog": {"handlers": ["kill_file", "kill_console"], "level": "INFO", "propagate": False},
+        "killlog": {"handlers": list(_kill_handlers), "level": "INFO", "propagate": False},
     },
 }
 
