@@ -4,8 +4,8 @@ from django.shortcuts import get_object_or_404
 from django.db import transaction, IntegrityError, models
 from django_filters.rest_framework import DjangoFilterBackend
 from django.utils import timezone
-from django.db.models import F, Count, Q, Value, CharField, DateTimeField, TextField, UUIDField
-from django.db.models.functions import Coalesce
+from django.db.models import F, Count, Q, Value, CharField, DateTimeField, TextField, UUIDField, Case, When
+from django.db.models.functions import Coalesce, Concat
 
 from rest_framework import viewsets, status, filters, mixins
 from rest_framework.response import Response
@@ -22,7 +22,7 @@ from .parsers import get_parser
 from .utils import detect_parser_type, get_printer_info_from_card, poke_process, check_expire_date_from_sigip, delete_last_object_from_process
 from .validation import ProcessMovementValidator, ValidationErrorWithCode
 from .models import (Product, ProductProcess, ProductObject, ProductObjectProcess, ProductObjectProcessLog, Place, AppToKill, Edge, SubProduct,
-                    LastProductOnPlace, PlaceGroupToAppKill, MessageToApp, LogFromMistake)
+                    LastProductOnPlace, PlaceGroupToAppKill, MessageToApp, LogFromMistake, ProductObjectAdminLog)
 
 from .serializers import(ProductSerializer, ProductProcessSerializer, ProductObjectSerializer, ProductObjectProcessSerializer,
                         ProductObjectProcessLogSerializer, PlaceSerializer, EdgeSerializer, BulkProductObjectCreateSerializer, BulkProductObjectCreateToMotherSerializer,
@@ -35,6 +35,7 @@ from checkprocess.services.movement_service import MovementHandler, detach_from_
 from checkprocess.services.edge_service import EdgeSameInSameOut
 from checkprocess.services.paste_check import close_incident_on_retooling, incident_payload_for_app
 from checkprocess.services.kill_log import set_kill_flag, log_kill_decision, record_event
+from checkprocess.services import admin_log
 from .models import KillEventAction, KillEventSource
 
 from datetime import timedelta, date, datetime
@@ -1280,18 +1281,22 @@ class UnifiedLogsViewSet(viewsets.GenericViewSet):
 
         mistakes_qs = LogFromMistake.objects.all()
         process_qs = ProductObjectProcessLog.objects.all()
+        admin_qs = ProductObjectAdminLog.objects.all()
 
         if process_uuid:
             mistakes_qs = mistakes_qs.filter(process_id=process_uuid)
             process_qs = process_qs.filter(process_id=process_uuid)
+            admin_qs = admin_qs.filter(process_id=process_uuid)
 
         elif place_id:
             mistakes_qs = mistakes_qs.filter(place_id=place_id)
             process_qs = process_qs.filter(place_id=place_id)
+            admin_qs = admin_qs.filter(place_id=place_id)
         
         elif product_id:
             mistakes_qs = mistakes_qs.filter(product_object=product_id)
             process_qs = process_qs.filter(product_object=product_id)
+            admin_qs = admin_qs.filter(product_object=product_id)
 
         else:
             return Response({"error": "Missing process_id or place_id"}, status=400)
@@ -1332,7 +1337,30 @@ class UnifiedLogsViewSet(viewsets.GenericViewSet):
             'proc_id', 'proc_label', 'pl_id', 'pl_name', 'info', 'object_id'
         )
 
-        union_qs = mistakes_qs.union(process_qs, all=True)
+        # Ręczne zmiany z panelu administratora (etykieta na froncie: "Zmienione przez administratora")
+        admin_qs = admin_qs.annotate(
+            log_type=Value('ADMIN', output_field=CharField()),
+            date=F('created_at'),
+            who_value=F('who'),
+            movement=Case(
+                When(action=ProductObjectAdminLog.ACTION_DELETE, then=Value('usunięcie (administrator)')),
+                default=Value('edycja (administrator)'),
+                output_field=CharField(),
+            ),
+            proc_label=F('process__label'),
+            pl_name=F('place__name'),
+            proc_id=F('process_id'),
+            pl_id=F('place_id'),
+            info=F('summary'),
+            info_code=Concat(Value('admin_'), F('action'), output_field=CharField()),
+            product_object_name=Coalesce(F('product_object__full_sn'), F('product_sn')),
+            object_id=F('product_object__id')
+        ).values(
+            'id', 'log_type', 'date', 'who_value', 'movement', 'info_code', 'product_object_name',
+            'proc_id', 'proc_label', 'pl_id', 'pl_name', 'info', 'object_id'
+        )
+
+        union_qs = mistakes_qs.union(process_qs, admin_qs, all=True)
         union_qs = union_qs.order_by('-date')
 
         page = self.paginate_queryset(union_qs)
@@ -1389,6 +1417,17 @@ class ProductObjectAdminViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(product=product_id)
 
         return queryset
+
+    # Ręczne zmiany z panelu trafiają do admin-logs jako "Zmienione przez administratora"
+    def perform_update(self, serializer):
+        before = admin_log.snapshot(serializer.instance)
+        obj = serializer.save()
+        admin_log.log_admin_update(obj, before, self.request)
+
+    def perform_destroy(self, instance):
+        with transaction.atomic():  # gdy delete się nie uda, log usunięcia też się wycofa
+            admin_log.log_admin_delete(instance, self.request)
+            instance.delete()
 
 
 class ProductObjectAdminViewSetProcessHelper(ListAPIView):

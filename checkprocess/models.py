@@ -565,3 +565,29 @@ class AppOfflineAlert(models.Model):
 
     def __str__(self):
         return f"{self.group.name} offline od {self.last_seen_at} [{self.status}]"
+
+
+class ProductObjectAdminLog(models.Model):
+    """Zmiany obiektów (pasta, sito...) zrobione ręcznie w panelu administratora (PATCH/PUT/DELETE admin-objects).
+    Pokazywane w admin-logs jako log_type='ADMIN' z etykietą 'Zmienione przez administratora'."""
+    ACTION_UPDATE = 'update'
+    ACTION_DELETE = 'delete'
+    ACTION_CHOICES = [(ACTION_UPDATE, 'Edycja'), (ACTION_DELETE, 'Usunięcie')]
+
+    # SET_NULL: po usunięciu obiektu log zostaje (product_sn trzyma numer)
+    product_object = models.ForeignKey(ProductObject, on_delete=models.SET_NULL, null=True, blank=True, related_name='admin_logs')
+    product_sn = models.CharField(max_length=255, blank=True, default='')
+    process = models.ForeignKey(ProductProcess, on_delete=models.SET_NULL, null=True, blank=True)
+    place = models.ForeignKey(Place, on_delete=models.SET_NULL, null=True, blank=True)
+
+    action = models.CharField(max_length=16, choices=ACTION_CHOICES, default=ACTION_UPDATE)
+    who = models.CharField(max_length=255, blank=True, default='')
+    changes = models.JSONField(default=list, blank=True)  # [{"field","label","old","new"}]
+    summary = models.TextField(blank=True, default='')    # czytelnie: "Data ważności: 2026-12-01 → 2027-01-15; ..."
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.product_sn} [{self.action}] {self.who} {self.created_at:%Y-%m-%d %H:%M}"

@@ -63,6 +63,14 @@ class KillEventAdmin(admin.ModelAdmin):
     search_fields = ('reason', 'who')
 
 
+@admin.register(ProductObjectAdminLog)
+class ProductObjectAdminLogAdmin(admin.ModelAdmin):
+    list_display = ('created_at', 'product_sn', 'action', 'who', 'summary')
+    list_filter = ('action',)
+    search_fields = ('product_sn', 'who', 'summary')
+    readonly_fields = [f.name for f in ProductObjectAdminLog._meta.fields]
+
+
 @admin.register(DataBasesSpiAsmMapNew)
 class DataBasesSpiAsmMapNewAdmin(admin.ModelAdmin):
     list_display = ('data_base_name', 'ip', 'line_name', 'active')
