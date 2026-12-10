@@ -20,6 +20,8 @@ from global_app.utils import get_event_recipients
     ("15023707", "15023707"),
     ("15024777_STR1", "15024777"),
     (" 15027171 ", "15027171"),
+    ("15025050_ str1", "15025050"),  # tak zapisuje SPI na E3
+    ("15025050 _str1 ", "15025050"),
     ("PCBDefaultName", None),
     ("", None),
     (None, None),

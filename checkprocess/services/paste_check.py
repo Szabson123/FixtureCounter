@@ -32,7 +32,8 @@ def normalize_pcb_code(raw):
     """Kod bazowy z pcb_name / printer_name albo None, gdy format nierozpoznany."""
     if not raw:
         return None
-    match = _PCB_CODE_RE.match(str(raw).strip())
+    # białe znaki usuwamy w całości - SPI potrafi zapisać np. '15025050_ str1'
+    match = _PCB_CODE_RE.match(re.sub(r"\s+", "", str(raw)))
     return match.group(1) if match else None
 
 
