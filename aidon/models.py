@@ -67,6 +67,38 @@ class BoxSize(models.Model):
         return f"{self.pieces_per_box} szt. / karton"
 
 
+class ManualPalletRegistration(models.Model):
+    """Audyt ręcznej rejestracji palety (ekran /aidon/manual-pallet).
+
+    Ręczna paleta to zwykły wiersz PalletFullInfo z product='MANUAL' i ujemnym
+    db_board_id - dzięki temu nie rusza znacznika synchronizacji AOI w MesBetter
+    (MAX(db_board_id) per host MySQL), a gdy paleta przejdzie normalnie przez AOI,
+    synchronizacja sama zamknie wpis ręczny.
+    """
+    pallet = models.ForeignKey(
+        PalletFullInfo, on_delete=models.SET_NULL, null=True, related_name='manual_registrations'
+    )
+    pallet_number = models.CharField(max_length=255)
+    db_board_id = models.IntegerField()
+    # {"1": "SN...", "2": ...} - place_num -> SN, puste sloty pominięte
+    slots = models.JSONField()
+    # zamknięte palety: [{"id", "db_board_id", "product", "sns": {...}}]
+    closed_pallets = models.JSONField(default=list)
+    # ostrzeżenia pokazane operatorowi i zaakceptowane (np. SN z AOI FAIL)
+    warnings = models.JSONField(default=list)
+    operator = models.CharField(max_length=255, blank=True)
+    client_ip = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Ręczna rejestracja palety"
+        verbose_name_plural = "Ręczne rejestracje palet"
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.pallet_number} ({self.db_board_id}) {self.created_at:%Y-%m-%d %H:%M}"
+
+
 # Palletka numer
 # SN NUMER 1, 2, 3...
 # DATA 
