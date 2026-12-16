@@ -253,3 +253,23 @@ def test_warns_about_sn_on_other_active_pallet(client):
     chk = client.post(CHECK, {"pallet_number": "P-1", "slots": {"1": "S1"}}, format="json")
     codes = {w["code"] for w in chk.data["warnings"]}
     assert {"sn_on_other_active_pallet", "pallet_never_in_aoi"} <= codes
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("meta, expected_ip", [
+    ({"HTTP_X_FORWARDED_FOR": "10.140.1.2:54321"}, "10.140.1.2"),          # IIS/ARR dokleja port
+    ({"HTTP_X_FORWARDED_FOR": "10.140.1.2, 10.0.0.1"}, "10.140.1.2"),
+    ({"HTTP_X_FORWARDED_FOR": "[2001:db8::1]:443"}, "2001:db8::1"),
+    ({"HTTP_X_FORWARDED_FOR": "unknown", "REMOTE_ADDR": "10.9.9.9"}, "10.9.9.9"),
+    ({"HTTP_X_FORWARDED_FOR": "garbage", "REMOTE_ADDR": "also-garbage"}, None),
+])
+def test_register_behind_proxy(client, meta, expected_ip):
+    aoi_history("IP1")
+    chk = client.post(CHECK, {"pallet_number": "P-IP", "slots": {"1": "IP1"}}, format="json")
+    res = client.post(REGISTER, {
+        "pallet_number": "P-IP", "slots": {"1": "IP1"},
+        "expected_close_ids": [p["id"] for p in chk.data["active_pallets"]],
+        "acknowledged_warnings": [w["key"] for w in chk.data["warnings"]],
+    }, format="json", **meta)
+    assert res.status_code == 201, res.data
+    assert ManualPalletRegistration.objects.get(id=res.data["registration_id"]).client_ip == expected_ip
