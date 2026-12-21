@@ -99,6 +99,80 @@ class ManualPalletRegistration(models.Model):
         return f"{self.pallet_number} ({self.db_board_id}) {self.created_at:%Y-%m-%d %H:%M}"
 
 
+
+class BoxingBatch(models.Model):
+    """Historia batchy QAV widzianych na pakowaniu Aidon.
+
+    Zapisuje MesBetter (utils/boxing_tracker.py) przy każdym odczycie z receive-data.
+    Otwarty batch ma closed_at = NULL; zamyka go zmiana numeru batcha / produktu
+    albo stan QAV inny niż "In Progress".
+    """
+    CLOSE_COMPLETED = 'completed'
+    CLOSE_BATCH_CHANGED = 'batch_changed'
+    CLOSE_STATE_CHANGED = 'state_changed'
+    CLOSE_REASONS = [
+        (CLOSE_COMPLETED, 'Zakończony (komplet sztuk)'),
+        (CLOSE_BATCH_CHANGED, 'Zmiana batcha przed końcem'),
+        (CLOSE_STATE_CHANGED, 'Zmiana stanu QAV przed końcem'),
+    ]
+
+    internal_code = models.CharField(max_length=64, verbose_name="Kod produktu")
+    qav_batch = models.IntegerField(verbose_name="Batch QAV")
+    boxing_code = models.CharField(max_length=128, blank=True, verbose_name="Boxing code")
+    batch_size = models.PositiveIntegerField(verbose_name="Wielkość batcha")
+    # Rozmiar kartonu zamrożony przy otwarciu batcha - zmiana w adminie nie przelicza kartonów w trakcie.
+    box_size = models.PositiveIntegerField(verbose_name="Sztuk w kartonie")
+    # Sztuki przy pierwszym odczycie - kartony zapełnione wcześniej nie dostają kart.
+    baseline_pieces = models.PositiveIntegerField(default=0, verbose_name="Sztuki przy pierwszym odczycie")
+    tot_pieces = models.PositiveIntegerField(default=0, verbose_name="Sztuki")
+    qav_state = models.CharField(max_length=64, blank=True, verbose_name="Stan QAV")
+    last_msn = models.CharField(max_length=64, blank=True, verbose_name="Ostatni SN")
+    first_seen_at = models.DateTimeField(verbose_name="Pierwszy odczyt")
+    last_seen_at = models.DateTimeField(verbose_name="Ostatni odczyt")
+    closed_at = models.DateTimeField(null=True, blank=True, verbose_name="Zamknięty")
+    close_reason = models.CharField(max_length=32, choices=CLOSE_REASONS, blank=True, verbose_name="Powód zamknięcia")
+
+    class Meta:
+        verbose_name = "Batch pakowania"
+        verbose_name_plural = "Batche pakowania"
+        ordering = ['-first_seen_at']
+        constraints = [
+            models.UniqueConstraint(fields=['internal_code', 'qav_batch'], name='unique_boxing_batch'),
+        ]
+
+    def __str__(self):
+        return f"Batch {self.qav_batch} ({self.internal_code}) {self.tot_pieces}/{self.batch_size}"
+
+
+class CartonPrintJob(models.Model):
+    """Karta kartonu do wydrukowania przez stanowisko pakowania (Edge z ?drukarka=1).
+
+    Tworzy MesBetter, drukuje przeglądarka i odsyła printed_at.
+    Unikalność (batch, karton, rodzaj) pilnuje, żeby żadna karta nie wyszła dwa razy.
+    """
+    KIND_STARTED = 'started'
+    KIND_FINISHED = 'finished'
+    KINDS = [(KIND_STARTED, 'Rozpoczęty'), (KIND_FINISHED, 'Zakończony')]
+
+    batch = models.ForeignKey(BoxingBatch, on_delete=models.CASCADE, related_name='print_jobs', verbose_name="Batch")
+    carton_index = models.PositiveIntegerField(verbose_name="Karton")
+    kind = models.CharField(max_length=16, choices=KINDS, verbose_name="Rodzaj")
+    # Dane karty w chwili zdarzenia (format CartonCardData z frontu).
+    card = models.JSONField(verbose_name="Dane karty")
+    created_at = models.DateTimeField(verbose_name="Utworzono")
+    printed_at = models.DateTimeField(null=True, blank=True, verbose_name="Wydrukowano")
+
+    class Meta:
+        verbose_name = "Wydruk karty kartonu"
+        verbose_name_plural = "Wydruki kart kartonów"
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['batch', 'carton_index', 'kind'], name='unique_carton_print_job'),
+        ]
+
+    def __str__(self):
+        return f"Batch {self.batch.qav_batch} karton {self.carton_index} - {self.get_kind_display()}"
+
 # Palletka numer
 # SN NUMER 1, 2, 3...
 # DATA 

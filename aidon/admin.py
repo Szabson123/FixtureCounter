@@ -46,3 +46,41 @@ class BoxSizeAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class CartonPrintJobInline(admin.TabularInline):
+    model = CartonPrintJob
+    extra = 0
+    can_delete = False
+    fields = ('carton_index', 'kind', 'created_at', 'printed_at')
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(BoxingBatch)
+class BoxingBatchAdmin(admin.ModelAdmin):
+    """Historia batchy - zapisuje MesBetter, w adminie tylko podgląd."""
+    list_display = ('qav_batch', 'internal_code', 'boxing_code', 'tot_pieces', 'batch_size', 'box_size',
+                    'qav_state', 'first_seen_at', 'closed_at', 'close_reason')
+    list_filter = ('close_reason', 'internal_code')
+    search_fields = ('qav_batch', 'internal_code', 'boxing_code')
+    inlines = [CartonPrintJobInline]
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(CartonPrintJob)
+class CartonPrintJobAdmin(admin.ModelAdmin):
+    """Kolejka wydruków. Wyczyszczenie "Wydrukowano" (printed_at) drukuje kartę ponownie."""
+    list_display = ('batch', 'carton_index', 'kind', 'created_at', 'printed_at')
+    list_filter = ('kind',)
+    readonly_fields = ('batch', 'carton_index', 'kind', 'card', 'created_at')
+
+    def has_add_permission(self, request):
+        return False
