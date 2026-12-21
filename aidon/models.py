@@ -122,9 +122,10 @@ class BoxingBatch(models.Model):
     qav_batch = models.IntegerField(verbose_name="Batch QAV")
     boxing_code = models.CharField(max_length=128, blank=True, verbose_name="Boxing code")
     batch_size = models.PositiveIntegerField(verbose_name="Wielkość batcha")
-    # Rozmiar kartonu zamrożony przy otwarciu batcha - zmiana w adminie nie przelicza kartonów w trakcie.
+    # Aktualny rozmiar kartonu batcha - zmiana w adminie przelicza kartony od następnego odczytu (jak ekran).
     box_size = models.PositiveIntegerField(verbose_name="Sztuk w kartonie")
-    # Sztuki przy pierwszym odczycie - kartony zapełnione wcześniej nie dostają kart.
+    # Sztuki przy pierwszym odczycie (albo przy zmianie rozmiaru kartonu) - kartony zapełnione
+    # wcześniej nie dostają kart "rozpoczęty"/"zakończony".
     baseline_pieces = models.PositiveIntegerField(default=0, verbose_name="Sztuki przy pierwszym odczycie")
     tot_pieces = models.PositiveIntegerField(default=0, verbose_name="Sztuki")
     qav_state = models.CharField(max_length=64, blank=True, verbose_name="Stan QAV")
@@ -150,15 +151,18 @@ class CartonPrintJob(models.Model):
     """Karta kartonu do wydrukowania przez stanowisko pakowania (Edge z ?drukarka=1).
 
     Tworzy MesBetter, drukuje przeglądarka i odsyła printed_at.
-    Unikalność (batch, karton, rodzaj) pilnuje, żeby żadna karta nie wyszła dwa razy.
+    Unikalność (batch, rozmiar kartonu, karton, rodzaj) pilnuje, żeby żadna karta nie wyszła dwa razy;
+    rozmiar w kluczu, bo po zmianie rozmiaru w trakcie batcha kartony liczą się od nowa.
     """
     KIND_STARTED = 'started'
     KIND_FINISHED = 'finished'
-    KINDS = [(KIND_STARTED, 'Rozpoczęty'), (KIND_FINISHED, 'Zakończony')]
+    KIND_FINAL = 'final'
+    KINDS = [(KIND_STARTED, 'Rozpoczęty'), (KIND_FINISHED, 'Zakończony'), (KIND_FINAL, 'Koniec batcha (przedruk)')]
 
     batch = models.ForeignKey(BoxingBatch, on_delete=models.CASCADE, related_name='print_jobs', verbose_name="Batch")
     carton_index = models.PositiveIntegerField(verbose_name="Karton")
     kind = models.CharField(max_length=16, choices=KINDS, verbose_name="Rodzaj")
+    box_size = models.PositiveIntegerField(default=0, verbose_name="Sztuk w kartonie")
     # Dane karty w chwili zdarzenia (format CartonCardData z frontu).
     card = models.JSONField(verbose_name="Dane karty")
     created_at = models.DateTimeField(verbose_name="Utworzono")
@@ -169,7 +173,8 @@ class CartonPrintJob(models.Model):
         verbose_name_plural = "Wydruki kart kartonów"
         ordering = ['-created_at']
         constraints = [
-            models.UniqueConstraint(fields=['batch', 'carton_index', 'kind'], name='unique_carton_print_job'),
+            models.UniqueConstraint(fields=['batch', 'box_size', 'carton_index', 'kind'],
+                                    name='unique_carton_print_job_box'),
         ]
 
     def __str__(self):

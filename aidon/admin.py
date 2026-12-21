@@ -52,7 +52,7 @@ class CartonPrintJobInline(admin.TabularInline):
     model = CartonPrintJob
     extra = 0
     can_delete = False
-    fields = ('carton_index', 'kind', 'created_at', 'printed_at')
+    fields = ('carton_index', 'kind', 'box_size', 'created_at', 'printed_at')
     readonly_fields = fields
 
     def has_add_permission(self, request, obj=None):
@@ -78,9 +78,9 @@ class BoxingBatchAdmin(admin.ModelAdmin):
 @admin.register(CartonPrintJob)
 class CartonPrintJobAdmin(admin.ModelAdmin):
     """Kolejka wydruków. Wyczyszczenie "Wydrukowano" (printed_at) drukuje kartę ponownie."""
-    list_display = ('batch', 'carton_index', 'kind', 'created_at', 'printed_at')
+    list_display = ('batch', 'carton_index', 'kind', 'box_size', 'created_at', 'printed_at')
     list_filter = ('kind',)
-    readonly_fields = ('batch', 'carton_index', 'kind', 'card', 'created_at')
+    readonly_fields = ('batch', 'carton_index', 'kind', 'box_size', 'card', 'created_at')
 
     def has_add_permission(self, request):
         return False
