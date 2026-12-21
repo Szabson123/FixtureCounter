@@ -39,7 +39,7 @@ class ManualPalletRegistrationAdmin(admin.ModelAdmin):
 @admin.register(BoxSize)
 class BoxSizeAdmin(admin.ModelAdmin):
     """Jeden wiersz z wartością - można go tylko edytować, nie dodawać drugiego ani usuwać."""
-    list_display = ('pieces_per_box', 'updated_at')
+    list_display = ('pieces_per_box', 'prev_phase_id', 'updated_at')
 
     def has_add_permission(self, request):
         return not BoxSize.objects.exists()

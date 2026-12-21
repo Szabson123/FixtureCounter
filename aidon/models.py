@@ -54,9 +54,11 @@ class BoxSize(models.Model):
     """Globalna liczba sztuk w kartonie Aidon (jeden wiersz, edytowany w adminie).
 
     MesBetter czyta ją z tabeli aidon_boxsize i wysyła na ekran pakowania,
-    gdzie dzieli batchSize z QAV na kartony.
+    gdzie dzieli batchSize z QAV na kartony. Tu jest też Phase ID dla check prev phase.
     """
     pieces_per_box = models.PositiveIntegerField(default=215, verbose_name="Sztuk w kartonie")
+    # Faza sprawdzana przez checkprevphase w QAV dla każdej płytki na pakowaniu.
+    prev_phase_id = models.PositiveIntegerField(default=62001283, verbose_name="Phase ID (check prev phase)")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="Zmieniono")
 
     class Meta:
