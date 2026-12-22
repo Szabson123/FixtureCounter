@@ -401,6 +401,7 @@ class PasteIncidentType(models.TextChoices):
     NO_RETOOLING = 'no_retooling', 'Brak przezbrojenia na nowy kod'
     UNKNOWN_CODE = 'unknown_code', 'Nierozpoznany kod z SPI'
     NO_PASTE_HISTORY = 'no_paste_history', 'Brak historii pasty na maszynie'
+    EMPTY_PLACE = 'empty_place', 'Produkcja przy pustym miejscu'  # places_to_kill w mapie SPI; retooled_pcb_name = 'BRAK: ...'
 
 
 class PasteIncidentLevel(models.TextChoices):
@@ -410,7 +411,7 @@ class PasteIncidentLevel(models.TextChoices):
 
 class PasteIncidentStatus(models.TextChoices):
     OPEN = 'open', 'Otwarty'
-    RESOLVED = 'resolved', 'Rozwiązany przezbrojeniem'
+    RESOLVED = 'resolved', 'Rozwiązany'
     APPROVED = 'approved', 'Zaakceptowany zgodą'
     CANCELLED = 'cancelled', 'Anulowany (kontrola wyłączona)'
 
@@ -475,9 +476,15 @@ class PasteIncident(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=['group'],
-                condition=models.Q(status='open'),
+                condition=models.Q(status='open') & ~models.Q(incident_type='empty_place'),
                 name='one_open_paste_incident_per_group',
-            )
+            ),
+            # puste miejsce osobno: otwarta niezgodność kodu (np. w observe) nie może go zasłonić
+            models.UniqueConstraint(
+                fields=['group'],
+                condition=models.Q(status='open', incident_type='empty_place'),
+                name='one_open_empty_place_per_group',
+            ),
         ]
         indexes = [
             models.Index(fields=['status', 'level']),
@@ -486,8 +493,12 @@ class PasteIncident(models.Model):
 
     @property
     def code_key(self):
-        """Klucz do dopasowania zgody: kod znormalizowany albo surowy pcb_name."""
-        return self.spi_code or self.spi_pcb_name
+        """Klucz do dopasowania zgody: kod znormalizowany albo surowy pcb_name.
+        Puste miejsce ma osobny klucz (ten sam format w SMT Counterze), żeby zgoda na kod nie obejmowała braku pasty."""
+        code = self.spi_code or self.spi_pcb_name
+        if self.incident_type == PasteIncidentType.EMPTY_PLACE:
+            return f"puste:{code}:{self.retooled_pcb_name}"[:255]
+        return code
 
     def __str__(self):
         return f"{self.group.name} {self.spi_pcb_name} [{self.level}/{self.status}]"

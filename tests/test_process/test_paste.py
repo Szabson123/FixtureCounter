@@ -6,10 +6,11 @@ from django.contrib.auth.models import Permission, User
 from django.utils import timezone
 
 from checkprocess.models import (
-    AppToKill, LastProductOnPlace, PasteApproval, PasteIncident, Place, PlaceGroupToAppKill,
+    AppToKill, DataBasesSpiAsmMapNew, DataBasesSpiMapNew, KillEvent, LastProductOnPlace, PasteApproval, PasteIncident, Place, PlaceGroupToAppKill,
     ProductObject,
 )
-from checkprocess.services.paste_check import close_incident_on_retooling, normalize_pcb_code
+from checkprocess.services.movement_service import MovementHandler
+from checkprocess.services.paste_check import close_empty_place_incident, close_incident_on_retooling, normalize_pcb_code
 from global_app.models import MailEvent, MailingGroup, MailingSubscription, UserToMail
 from global_app.utils import get_event_recipients
 
@@ -18,6 +19,9 @@ from global_app.utils import get_event_recipients
     ("15010714-00_str1", "15010714"),
     ("15028383_str2", "15028383"),
     ("15023707", "15023707"),
+    ("15031113_00", "15031113"),  # CDF 2, SMT 9
+    ("15031113_00_str1", "15031113"),
+    ("15031113_01_02", None),
     ("15024777_STR1", "15024777"),
     (" 15027171 ", "15027171"),
     ("15025050_ str1", "15025050"),  # tak zapisuje SPI na E3
@@ -405,3 +409,116 @@ def test_app_online_monitor_config_and_alerts_api(api_client, machine):
     r = api_client.get("/api/process/app-offline/", {"status": "open"})
     assert r.data["count"] == 1
     assert r.data["results"][0]["group_name"] == "SMT 99" and r.data["results"][0]["spi_cycles_while_offline"] == 4
+
+
+# ---------------------------------------------------------------- puste miejsce (places_to_kill)
+
+@pytest.fixture
+def empty_place(machine, place_process_factory, product_process_factory):
+    """Maszyna z dwoma wymaganymi miejscami (pasta, sito), oba puste, otwarty incydent."""
+    group, process, paste_place = machine
+    stencil_place = place_process_factory(process=product_process_factory(normal=True, killing_app=True), name="SMT 99 sito")
+    stencil_place.group = group
+    stencil_place.save()
+    spi = DataBasesSpiMapNew.objects.create(data_base_name="SPI_X", ip="x", line_name=group)
+    spi.places_to_kill.set([paste_place, stencil_place])
+    incident = make_incident(group, incident_type="empty_place", retooled_pcb_name="BRAK: Pasta, Sito", retooled_code=None)
+    return group, paste_place, stencil_place, incident
+
+
+def put_on(place, sn, **kw):
+    return ProductObject.objects.create(
+        product=place.process.product, full_sn=sn, current_place=place, current_process=place.process, **kw)
+
+
+@pytest.mark.django_db
+def test_empty_place_closes_only_when_every_place_is_filled(empty_place):
+    group, paste_place, stencil_place, incident = empty_place
+    put_on(paste_place, "P1")
+    assert close_empty_place_incident(group, "op") is None
+    put_on(stencil_place, "S-END", end=True)  # zakończony obiekt się nie liczy
+    assert close_empty_place_incident(group, "op") is None
+    put_on(stencil_place, "S1")
+    assert close_empty_place_incident(group, "op").id == incident.id
+    incident.refresh_from_db()
+    assert (incident.status, incident.resolved_by) == ("resolved", "op")
+
+
+@pytest.mark.django_db
+def test_receive_closes_empty_place_incident(empty_place):
+    group, paste_place, stencil_place, incident = empty_place
+    put_on(stencil_place, "S1")
+    paste = put_on(paste_place, "P1")
+    ProductObject.objects.filter(pk=paste.pk).update(current_place=None)
+    paste.refresh_from_db()
+    MovementHandler.get_handler("receive", paste, paste_place, paste_place.process, "op").execute()
+    incident.refresh_from_db()
+    assert incident.status == "resolved"
+
+
+@pytest.mark.django_db
+def test_retooling_does_not_close_empty_place(empty_place):
+    group, _, _, incident = empty_place
+    assert close_incident_on_retooling(group, "15000002_str1", "op") is None
+    incident.refresh_from_db()
+    assert incident.status == "open"
+
+
+@pytest.mark.django_db
+def test_close_empty_place_error_does_not_break_scan(empty_place):
+    with patch("checkprocess.services.paste_check.has_empty_required_place", side_effect=RuntimeError("db")):
+        assert close_empty_place_incident(empty_place[0], "op") is None
+    assert PasteIncident.objects.filter(status="open").count() == 1  # transakcja nadal używalna
+
+
+@pytest.mark.django_db
+def test_kill_app_prefers_danger_of_two_open_incidents(api_client, empty_place):
+    group, _, _, incident = empty_place
+    make_incident(group, deadline=timezone.now() + timedelta(minutes=1))  # niezgodny kod obok pustego miejsca
+    r = api_client.get("/api/process/kill-app/", {"group": group.name})
+    assert r.data["kill"] is False and r.data["incident"]["type"] == "no_retooling"
+    PasteIncident.objects.filter(pk=incident.pk).update(level="danger")
+    r = api_client.get("/api/process/kill-app/", {"group": group.name})
+    assert r.data["kill"] is True and r.data["incident"]["type"] == "empty_place"
+    assert "BRAK: Pasta, Sito" in r.data["incident"]["message"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["off", "observe", "enforce"])
+def test_empty_place_kills_in_every_mode(api_client, empty_place, mode):
+    group, _, _, incident = empty_place
+    PlaceGroupToAppKill.objects.filter(pk=group.pk).update(paste_check_mode=mode)
+    r = api_client.get("/api/process/kill-app/", {"group": group.name})
+    assert r.data["kill"] is False and r.data["incident"]["level"] == "warning"
+    PasteIncident.objects.filter(pk=incident.pk).update(level="danger")
+    r = api_client.get("/api/process/kill-app/", {"group": group.name})
+    assert r.data["kill"] is True
+    assert "pustym miejscu" in KillEvent.objects.get(action="kill").reason
+    PlaceGroupToAppKill.objects.filter(pk=group.pk).update(checking=False)  # monitoring wyłączony = nigdy nie zabijamy
+    assert api_client.get("/api/process/kill-app/", {"group": group.name}).data["kill"] is False
+
+
+@pytest.mark.django_db
+def test_wrong_code_in_observe_still_never_kills(api_client, empty_place):
+    group, _, _, incident = empty_place
+    incident.delete()
+    make_incident(group, level="danger")
+    PlaceGroupToAppKill.objects.filter(pk=group.pk).update(paste_check_mode="observe")
+    r = api_client.get("/api/process/kill-app/", {"group": group.name})
+    assert r.data["kill"] is False and r.data["incident"] is None
+
+
+@pytest.mark.django_db
+def test_empty_place_uses_asm_map_too(empty_place):
+    group, paste_place, stencil_place, incident = empty_place
+    DataBasesSpiMapNew.objects.all().delete()
+    asm = DataBasesSpiAsmMapNew.objects.create(data_base_name="ASM", ip="x", line_name=group)
+    asm.places_to_kill.set([paste_place])
+    assert close_empty_place_incident(group, "op") is None
+    put_on(paste_place, "P1")
+    assert close_empty_place_incident(group, "op").id == incident.id
+
+
+@pytest.mark.django_db
+def test_empty_place_approval_key_is_separate_from_code(empty_place):
+    assert empty_place[3].code_key == "puste:15000002:BRAK: Pasta, Sito"

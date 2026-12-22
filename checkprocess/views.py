@@ -709,7 +709,7 @@ class AppKillStatusView(APIView):
                 "per_place": {}
             }, status=200)
 
-        # Kontrola przezbrojenia pasty (tylko tryb enforce; stare .exe ignoruje pole 'incident')
+        # Kontrola przezbrojenia pasty (tryb enforce) i puste miejsca (każdy tryb; stare .exe ignoruje pole 'incident')
         try:
             paste_incident, paste_kill = incident_payload_for_app(group)
         except Exception:
@@ -726,6 +726,9 @@ class AppKillStatusView(APIView):
         place_ids = list(places_qs.values_list("id", flat=True))
 
         paste_reason = (
+            f"linia produkuje przy pustym miejscu (incydent #{paste_incident['id']}): {paste_incident['retooled_pcb_name']}, "
+            f"kod na SPI {paste_incident['spi_pcb_name']}"
+            if paste_kill and paste_incident['type'] == 'empty_place' else
             f"ZAGROŻENIE pasty (incydent #{paste_incident['id']}): kod na SPI {paste_incident['spi_pcb_name']}, "
             f"przezbrojono na {paste_incident['retooled_pcb_name'] or 'brak'}"
             if paste_kill else None

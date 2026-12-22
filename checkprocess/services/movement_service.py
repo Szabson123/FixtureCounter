@@ -1,5 +1,6 @@
 from checkprocess.validation import ValidationErrorWithCode
 from checkprocess.services.kill_log import set_kill_flag
+from checkprocess.services.paste_check import close_empty_place_incident
 from checkprocess.models import ProductObjectProcessLog, AppToKill, ConditionLog, MessageToApp, ProductObject
 from django.core.exceptions import ObjectDoesNotExist
 from datetime import datetime, timedelta
@@ -131,6 +132,7 @@ class ReceiveHandler(BaseMovementHandler):
             self._receive_product_object(child)
 
         self.set_killing_flag_on_false_if_need()
+        close_empty_place_incident(getattr(self.place, 'group', None), self.who)
 
     def _receive_product_object(self, product_obj):
         self.set_current_place_and_process(product_obj)
